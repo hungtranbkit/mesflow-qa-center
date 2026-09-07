@@ -29,7 +29,7 @@ WORKDIR /app
 # `inspect`, so this gap only shows up once test_deployment.py actually
 # tries to run.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg procps iproute2 tini \
+      ca-certificates curl gnupg procps iproute2 tini gosu \
     && install -d -m 0755 /usr/share/postgresql-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \

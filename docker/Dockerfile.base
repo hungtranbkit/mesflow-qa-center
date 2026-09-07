@@ -12,7 +12,7 @@ WORKDIR /app
 # scripts/build-release.sh fingerprints this file + requirements.txt and only
 # rebuilds the base when that fingerprint changes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg procps iproute2 tini \
+      ca-certificates curl gnupg procps iproute2 tini gosu \
     && install -d -m 0755 /usr/share/postgresql-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
