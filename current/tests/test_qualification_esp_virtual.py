@@ -90,3 +90,64 @@ def test_any_failure_fails_the_suite(service, tmp_path):
     run = _run(service, tmp_path)
     result = EspVirtualRunner(tmp_path / "ev").run(run["id"], esp_repo=_fake_repo(tmp_path, results, rc=1))
     assert result["status"] == "FAILED"
+
+
+def test_relative_evidence_root_is_found_although_runner_runs_in_the_firmware_repo(service, tmp_path, monkeypatch):
+    # The CLI default --evidence-root is relative ("reports/qualification") while the
+    # runner subprocess runs with cwd=<esp repo>: --out must be absolute or results.json
+    # lands inside the firmware checkout and the suite is wrongly reported FAILED.
+    results = [{"id": "S01-boot-offline", "kind": "SIM", "status": "PASS", "detail": "boot"}]
+    repo = _fake_repo(tmp_path, results, rc=0)
+    qa_cwd = tmp_path / "qa-cwd"
+    qa_cwd.mkdir()
+    monkeypatch.chdir(qa_cwd)
+    run = _run(service, tmp_path)
+    result = EspVirtualRunner(Path("reports/qualification")).run(run["id"], esp_repo=repo)
+    assert result["status"] == "PASSED", result
+    assert (qa_cwd / "reports" / "qualification" / run["id"] / "esp-virtual" / "results.json").is_file()
+    assert not (repo / "reports").exists()
+
+
+@pytest.mark.parametrize("payload", ["not json", json.dumps({"results": [{"id": "S01", "status": "PASS"}]}),
+                                     json.dumps({"results": [{"id": "S01", "kind": "SIM", "status": "BLOCKED"}]})])
+def test_malformed_runner_report_never_leaves_the_suite_running_or_passed(service, tmp_path, payload):
+    repo = tmp_path / "esp-repo"
+    (repo / "wokwi").mkdir(parents=True)
+    (repo / "wokwi" / "run-wokwi-qa.py").write_text(textwrap.dedent(f"""
+        import sys
+        from pathlib import Path
+        out = Path(sys.argv[sys.argv.index("--out") + 1]); out.mkdir(parents=True, exist_ok=True)
+        (out / "results.json").write_text({payload!r})
+        sys.exit(2)
+    """))
+    run = _run(service, tmp_path)
+    result = EspVirtualRunner(tmp_path / "ev").run(run["id"], esp_repo=repo)
+    suite, _ = _rows(run["id"])
+    assert suite["status"] == result["status"] and suite["status"] in {"FAILED", "BLOCKED"}
+    assert suite["finished_at"]
+
+
+def test_virtual_results_never_affect_certification_or_hardware_coverage(service, tmp_path):
+    from qualification import coverage, policy
+    results = [{"id": "S01-boot-offline", "kind": "SIM", "status": "PASS", "detail": "boot"},
+               {"id": "N06-ota", "kind": "SIM", "status": "PASS", "detail": "pretend"}]
+    run = _run(service, tmp_path)
+    EspVirtualRunner(tmp_path / "ev").run(run["id"], esp_repo=_fake_repo(tmp_path, results, rc=0))
+    report = coverage.report([run["id"]])
+    hil = [f for f in report["features"] if f["key"].startswith("esp.hil")]
+    assert hil and all(not f["covered"] and not f["supporting_scenarios"] for f in hil)
+    assert all(not s["scenario_key"].startswith("esp.virtual.") for f in report["features"] for s in f["supporting_scenarios"])
+
+    failing = [{"id": "S07-unicode-po6391", "kind": "SIM", "status": "FAIL", "detail": "bytes=69"}]
+    # Same run, later attempt: _decide keeps the LATEST esp_virtual row, which is FAILED.
+    assert EspVirtualRunner(tmp_path / "ev2").run(run["id"], esp_repo=_fake_repo(tmp_path / "f", failing, rc=1))["status"] == "FAILED"
+    decision = policy._decide(policy.DEFAULT_POLICY, [run["id"]], hil_configured=True)
+    assert "esp_virtual" not in decision["failed_suites"] and "esp_virtual" not in decision["satisfied_suites"]
+    assert decision["hil_status"] is None and decision["hil_required_missing"] is True
+
+
+def test_unknown_runner_status_fails_the_suite(service, tmp_path):
+    results = [{"id": "S01-boot-offline", "kind": "SIM", "status": "PASS", "detail": "boot"},
+               {"id": "S02-scan-employee", "kind": "SIM", "status": "ERROR", "detail": "crash"}]
+    run = _run(service, tmp_path)
+    assert EspVirtualRunner(tmp_path / "ev").run(run["id"], esp_repo=_fake_repo(tmp_path, results, rc=1))["status"] == "FAILED"

@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -40,13 +41,15 @@ class EspVirtualRunner:
     def __init__(self, evidence_root: Path):
         self.conn = connect()
         self.evidence = EvidenceStore(evidence_root)
-        self.evidence_root = evidence_root
+        # Absolute: the runner subprocess runs with cwd=<esp repo>, so a relative
+        # --out (the CLI default is relative) would land inside the firmware checkout.
+        self.evidence_root = Path(evidence_root).resolve()
 
     def run(self, run_id: str, *, esp_repo: Path = DEFAULT_ESP_REPO, only: list[str] | None = None,
             allow_dev_network: bool = False, no_sim: bool = False, timeout_seconds: int = 3600) -> dict[str, Any]:
         suite_id = f"suite-{uuid.uuid4().hex}"
         runner = esp_repo / RUNNER_REL
-        command = ["python3", str(runner), "--out", str(self.evidence_root / run_id / "esp-virtual")]
+        command = [sys.executable, str(runner), "--out", str(self.evidence_root / run_id / "esp-virtual")]
         if only:
             command += ["--only", *only]
         if allow_dev_network:
@@ -67,25 +70,39 @@ class EspVirtualRunner:
             output, rc = completed.stdout.decode("utf-8", "replace"), completed.returncode
         except subprocess.TimeoutExpired:
             return self._finish(suite_id, run_id, "FAILED", {"reason": f"runner timeout after {timeout_seconds}s"})
+        except OSError as exc:
+            return self._finish(suite_id, run_id, "FAILED", {"reason": f"runner could not start: {exc}"})
         results_path = self.evidence_root / run_id / "esp-virtual" / "results.json"
         if not results_path.is_file():
             return self._finish(suite_id, run_id, "FAILED", {
                 "reason": f"runner exited {rc} without results.json", "runner_output_tail": output.splitlines()[-80:]})
-        report = json.loads(results_path.read_text(encoding="utf-8"))
-        for item in report.get("results", []):
+        try:
+            report = json.loads(results_path.read_text(encoding="utf-8"))
+            items = report["results"]
+            if not isinstance(items, list) or not all(
+                    isinstance(i, dict) and all(isinstance(i.get(k), str) and i.get(k) for k in ("id", "kind", "status"))
+                    for i in items):
+                raise ValueError("every result needs string id/kind/status")
+        except (ValueError, KeyError, TypeError) as exc:
+            # Never leave the suite RUNNING and never infer a status from an unreadable report.
+            return self._finish(suite_id, run_id, "FAILED", {
+                "reason": f"malformed runner results.json: {exc}", "runner_exit": rc,
+                "runner_output_tail": output.splitlines()[-80:]})
+        for item in items:
             driver = "WOKWI_SIM" if item["kind"] == "SIM" else "HOST_TEST"
             key = f"esp.virtual.{item['kind'].lower()}.{item['id']}"
             self._record_scenario(suite_id, key, driver, STATUS.get(item["status"], "FAILED"),
                                   None if item["status"] == "PASS" else item.get("detail"))
-        sims = [r for r in report.get("results", []) if r["kind"] == "SIM"]
-        statuses = {r["status"] for r in report.get("results", [])}
-        if "FAIL" in statuses:
+        sims = [r for r in items if r["kind"] == "SIM"]
+        # Decide on the mapped statuses, so an unknown runner status counts as FAILED here too.
+        statuses = {STATUS.get(r["status"], "FAILED") for r in items}
+        if "FAILED" in statuses:
             status = "FAILED"
         elif "BLOCKED" not in statuses and any(r["status"] == "PASS" for r in sims):
             status = "PASSED"
         else:
             status = "BLOCKED"
-        blocked = sorted({r["detail"] for r in report.get("results", []) if r["status"] == "BLOCKED"})
+        blocked = sorted({str(r.get("detail") or "blocked (no detail)") for r in items if r["status"] == "BLOCKED"})
         self.evidence.add_file(run_id, results_path, kind="ESP_VIRTUAL_RESULTS", suite_run_id=suite_id,
                                metadata={"repo_commit": report.get("repo_commit"), "wokwi_cli": report.get("wokwi_cli")})
         return self._finish(suite_id, run_id, status, {
