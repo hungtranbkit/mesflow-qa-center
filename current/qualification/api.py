@@ -564,12 +564,13 @@ def run_kiosk_results(run_id: str):
         """SELECT sr.id,sr.scenario_key,sr.status,sr.started_at,sr.finished_at,sr.first_failing_step,
                   s.suite_key,s.status suite_status
            FROM qa_scenario_runs sr JOIN qa_suite_runs s ON s.id=sr.suite_run_id
-           WHERE s.qualification_run_id=? AND s.suite_key IN ('kiosk_emulator','esp_hil')
+           WHERE s.qualification_run_id=? AND s.suite_key IN ('kiosk_emulator','esp_hil','esp_virtual')
            ORDER BY sr.started_at""", (run_id,)).fetchall()]
     categories: dict[str, dict[str, Any]] = {}
     for row in rows:
         tc = by_scenario_key.get(row["scenario_key"])
-        category = tc.category if tc else ("PHYSICAL_HIL" if row["scenario_key"].startswith("esp.hil_ota.") else "OTHER")
+        category = tc.category if tc else ("PHYSICAL_HIL" if row["scenario_key"].startswith("esp.hil_ota.")
+                                         else "VIRTUAL_SIM" if row["scenario_key"].startswith("esp.virtual.") else "OTHER")
         bucket = categories.setdefault(category, {"category": category,
                                                    "category_label": CATEGORY_LABEL_VI.get(category, category),
                                                    "passed": 0, "failed": 0, "blocked": 0, "total": 0, "items": []})
@@ -577,7 +578,7 @@ def run_kiosk_results(run_id: str):
         status = row["status"]
         if status == "PASSED":
             bucket["passed"] += 1
-        elif status in ("BLOCKED", "NOT_CONFIGURED"):
+        elif status in ("BLOCKED", "NOT_CONFIGURED", "SKIPPED"):
             bucket["blocked"] += 1
         else:
             bucket["failed"] += 1

@@ -57,6 +57,7 @@ CATEGORY_LABEL_VI = {
     "REBOOT_RECOVERY": "Khởi động lại / Phục hồi", "UI_DISPLAY": "Giao diện",
     "PERFORMANCE": "Hiệu năng", "STRESS_SOAK": "Chịu tải / Soak", "OTA": "Cập nhật firmware (OTA)",
     "PHYSICAL_HIL": "Phần cứng thật (HIL)",
+    "VIRTUAL_SIM": "Mô phỏng ESP (Wokwi, không phải phần cứng)",
 }
 
 # --- Registry: every testcase kiosk_emulator.py / esp_hil.py actually runs.

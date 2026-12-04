@@ -17,6 +17,7 @@ from .critical_unit import run as run_critical_unit
 from .database import DeterministicDatabase
 from .deployment import ArtifactDeployment
 from .esp_hil import EspHilRunner
+from .esp_virtual import DEFAULT_ESP_REPO, EspVirtualRunner
 from .kiosk_emulator import KioskEmulatorRunner
 from .live import LiveMESFlowQualification
 from .load_soak import LoadSoakRunner
@@ -196,6 +197,15 @@ def main(argv: list[str] | None = None) -> int:
     hil_cmd.add_argument("--evidence-root", type=Path, default=Path("reports/qualification"))
     hil_cmd.add_argument("--keep-environment", action="store_true")
     hil_cmd.add_argument("--backend-url", default=None)
+
+    esp_virtual_cmd = commands.add_parser("esp-virtual", help="OPT-IN advisory ESP32-S3 kiosk virtual QA (Wokwi "
+                                          "simulator + host/mock tests from the firmware repo); never a release gate")
+    esp_virtual_cmd.add_argument("--esp-repo", type=Path, default=DEFAULT_ESP_REPO)
+    esp_virtual_cmd.add_argument("--only", nargs="*", default=[])
+    esp_virtual_cmd.add_argument("--allow-dev-network", action="store_true",
+                                 help="also run opt-in scenarios against isolated dev.mesflow.net (synthetic data only)")
+    esp_virtual_cmd.add_argument("--no-sim", action="store_true", help="offline checks only; never contacts Wokwi")
+    esp_virtual_cmd.add_argument("--evidence-root", type=Path, default=Path("reports/qualification"))
 
     soak_cmd = commands.add_parser("soak", help="run only the load_soak suite (spec section 13/21), against a "
                                                 "fresh isolated deployment of one artifact")
@@ -449,6 +459,38 @@ def main(argv: list[str] | None = None) -> int:
             final["coverage_snapshot"] = coverage_snapshot(qualification["id"])
             _json(final)
             return 0 if final["status"] == "PASSED" else 1
+        except Exception as exc:
+            final = service.finish_run(qualification["id"])
+            final["error"] = str(exc)
+            _json(final)
+            return 1
+
+    if args.command == "esp-virtual":
+        # The "artifact" is the firmware repo's simulator manifest (or, before an
+        # image exists, its scenario catalog): what was actually qualified.
+        manifest_path = args.esp_repo / "dist" / "wokwi" / "sim-manifest.json"
+        source = manifest_path if manifest_path.is_file() else args.esp_repo / "wokwi" / "scenarios" / "catalog.json"
+        if not source.is_file():
+            _json({"status": "NOT_CONFIGURED", "reason": f"no Wokwi rig in {args.esp_repo}"})
+            return 2
+        sim = json.loads(source.read_text(encoding="utf-8")) if source == manifest_path else {}
+        artifact = service.register_artifact(application_version=str(sim.get("build_id", "esp-virtual-catalog")),
+                                             git_commit=str(sim.get("source_commit", "unknown")), path=source,
+                                             media_type="application/json")
+        environment = service.attest_environment(name=f"esp-virtual-{uuid.uuid4().hex[:8]}", kind="TEST",
+                                                  target_url="http://wokwi-simulator.invalid",
+                                                  database_identity="none-simulator",
+                                                  identity=f"TEST:esp-virtual:{artifact['sha256']}:{uuid.uuid4().hex[:8]}")
+        qualification = service.start_run(artifact_id=artifact["id"], environment_id=environment["id"], profile="esp-virtual",
+                                          dataset_version="synthetic-nvs-v1", scenario_set_version="wokwi-catalog-v1",
+                                          run_kind="FUNCTIONAL", launch_argv=launch_argv)
+        try:
+            result = EspVirtualRunner(args.evidence_root).run(qualification["id"], esp_repo=args.esp_repo, only=args.only,
+                                                              allow_dev_network=args.allow_dev_network, no_sim=args.no_sim)
+            final = service.finish_run(qualification["id"])
+            final["suite_result"] = result
+            _json(final)
+            return 0 if result["status"] == "PASSED" else 1 if result["status"] == "FAILED" else 2
         except Exception as exc:
             final = service.finish_run(qualification["id"])
             final["error"] = str(exc)
